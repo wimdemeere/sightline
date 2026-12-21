@@ -49,7 +49,19 @@ export function frameFocus(view: { z: number; x: number; y: number } | undefined
   return { x: width / 2 - x * w, y: height / 2 - y * h, w, h };
 }
 
-export function strokeShown(stroke: Stroke, time: number, fps: number, revealWall: number | null) {
+export function strokeShown(
+  stroke: Stroke,
+  time: number,
+  fps: number,
+  revealWall: number | null,
+  takeId?: string | null,
+) {
+  if (takeId != null && stroke.takeId != null && stroke.takeId !== takeId) return false;
+  if (revealWall == null) {
+    if (stroke.wallErased != null) return false;
+  } else if (stroke.wallErased != null && revealWall >= stroke.wallErased) {
+    return false;
+  }
   if (revealWall != null && stroke.wallStart != null) return revealWall >= stroke.wallStart - 1;
   if (stroke.hold === "keep") return time + 0.001 >= stroke.t;
   // Half a frame, with a small floor so low-fps clips still catch the stroke.

@@ -1,5 +1,5 @@
 import { clipBlobs, deleteStoredClip, deleteStoredTake, emptyDesk, loadClips, loadDesk, loadTakes, saveClip, saveDesk, saveTake, takeFromStored, type DeskDoc, type StoredClip, type StoredTake } from "@/lib/desk/db";
-import { requestRepaint } from "@/lib/desk/runtime";
+import { requestRepaint, session, sessionWall } from "@/lib/desk/runtime";
 import type { Bookmark, Clip, Edit, Hold, Layout, PenId, PenSize, Slot, Stroke, Take, Tool } from "@/lib/desk/types";
 import { create } from "zustand";
 
@@ -87,6 +87,12 @@ function deskSnapshot(): DeskDoc {
 
 export function markClipExported(clipId: string) {
   finishedIds.add(clipId);
+  window.clearTimeout(saveTimer);
+  void saveDesk(deskSnapshot()).catch(() => undefined);
+}
+
+function unmarkClipFinished(clipId: string) {
+  if (!finishedIds.delete(clipId)) return;
   window.clearTimeout(saveTimer);
   void saveDesk(deskSnapshot()).catch(() => undefined);
 }
@@ -231,6 +237,7 @@ export const useDesk = create<DeskState>((set, get) => ({
     const clip = get().clips.find((item) => item.id === id);
     if (clip) URL.revokeObjectURL(clip.url);
     clipBlobs.delete(id);
+    finishedIds.delete(id);
     const doomed = get().takes.filter((take) => take.clipId === id);
     for (const take of doomed) URL.revokeObjectURL(take.audioUrl);
     set((state) => ({
@@ -242,6 +249,9 @@ export const useDesk = create<DeskState>((set, get) => ({
       secondaryId: state.secondaryId === id ? null : state.secondaryId,
       layout: state.secondaryId === id ? "single" : state.layout,
       linked: state.secondaryId === id ? false : state.linked,
+      playingTakeId: doomed.some((take) => take.id === state.playingTakeId) ? null : state.playingTakeId,
+      undoStack: [],
+      redoStack: [],
     }));
     void deleteStoredClip(id).catch(() => undefined);
     for (const take of doomed) void deleteStoredTake(take.id).catch(() => undefined);
@@ -271,6 +281,7 @@ export const useDesk = create<DeskState>((set, get) => ({
   setFps: (id, fps) => set((state) => ({ clips: state.clips.map((clip) => (clip.id === id ? { ...clip, fps } : clip)) })),
 
   addStroke: (stroke) => {
+    unmarkClipFinished(stroke.clipId);
     set((state) => ({
       strokes: [...state.strokes, stroke],
       undoStack: pushUndo(state.undoStack, { kind: "add", stroke }),
@@ -282,6 +293,19 @@ export const useDesk = create<DeskState>((set, get) => ({
   removeStroke: (id) => {
     const stroke = get().strokes.find((item) => item.id === id);
     if (!stroke) return;
+    if (session.recording) {
+      const wall = sessionWall();
+      if (wall != null && stroke.wallErased == null) {
+        const after: Stroke = { ...stroke, wallErased: wall };
+        set((state) => ({
+          strokes: state.strokes.map((item) => (item.id === id ? after : item)),
+          undoStack: pushUndo(state.undoStack, { kind: "replace", before: stroke, after }),
+          redoStack: [],
+        }));
+        requestRepaint();
+        return;
+      }
+    }
     set((state) => ({
       strokes: state.strokes.filter((item) => item.id !== id),
       undoStack: pushUndo(state.undoStack, { kind: "remove", stroke }),
@@ -291,6 +315,28 @@ export const useDesk = create<DeskState>((set, get) => ({
   },
 
   clearStrokes: (clipId) => {
+    if (session.recording) {
+      const wall = sessionWall();
+      if (wall != null) {
+        const targets = get().strokes.filter(
+          (stroke) =>
+            stroke.clipId === clipId &&
+            stroke.wallErased == null &&
+            (stroke.takeId == null || stroke.takeId === session.takeId),
+        );
+        if (targets.length === 0) return;
+        const targetIds = new Set(targets.map((stroke) => stroke.id));
+        const afterList = targets.map((stroke) => ({ ...stroke, wallErased: wall }));
+        const afterById = new Map(afterList.map((stroke) => [stroke.id, stroke]));
+        set((state) => ({
+          strokes: state.strokes.map((stroke) => (targetIds.has(stroke.id) ? (afterById.get(stroke.id) ?? stroke) : stroke)),
+          undoStack: pushUndo(state.undoStack, { kind: "eraseBatch", before: targets, after: afterList }),
+          redoStack: [],
+        }));
+        requestRepaint();
+        return;
+      }
+    }
     const strokes = get().strokes.filter((stroke) => stroke.clipId === clipId);
     if (strokes.length === 0) return;
     set((state) => ({
@@ -324,14 +370,23 @@ export const useDesk = create<DeskState>((set, get) => ({
   undo: () => {
     const edit = get().undoStack.at(-1);
     if (!edit) return;
+    const wall = session.recording ? sessionWall() : null;
     set((state) => {
       let strokes = state.strokes;
       let bookmarks = state.bookmarks;
-      if (edit.kind === "add") strokes = strokes.filter((stroke) => stroke.id !== edit.stroke.id);
-      else if (edit.kind === "remove") strokes = [...strokes, edit.stroke];
+      if (edit.kind === "add") {
+        if (wall != null && edit.stroke.takeId != null && edit.stroke.takeId === session.takeId) {
+          strokes = strokes.map((stroke) => (stroke.id === edit.stroke.id ? { ...stroke, wallErased: wall } : stroke));
+        } else {
+          strokes = strokes.filter((stroke) => stroke.id !== edit.stroke.id);
+        }
+      } else if (edit.kind === "remove") strokes = [...strokes, edit.stroke];
       else if (edit.kind === "replace") strokes = strokes.map((stroke) => (stroke.id === edit.before.id ? edit.before : stroke));
       else if (edit.kind === "clear") strokes = [...strokes, ...edit.strokes];
-      else if (edit.kind === "addBookmark") bookmarks = bookmarks.filter((mark) => mark.id !== edit.bookmark.id);
+      else if (edit.kind === "eraseBatch") {
+        const beforeById = new Map(edit.before.map((stroke) => [stroke.id, stroke]));
+        strokes = strokes.map((stroke) => beforeById.get(stroke.id) ?? stroke);
+      } else if (edit.kind === "addBookmark") bookmarks = bookmarks.filter((mark) => mark.id !== edit.bookmark.id);
       else if (edit.kind === "removeBookmark") bookmarks = [...bookmarks, edit.bookmark];
       else if (edit.kind === "renameBookmark") {
         bookmarks = bookmarks.map((mark) => (mark.id === edit.id ? { ...mark, label: edit.before } : mark));
@@ -347,12 +402,19 @@ export const useDesk = create<DeskState>((set, get) => ({
     set((state) => {
       let strokes = state.strokes;
       let bookmarks = state.bookmarks;
-      if (edit.kind === "add") strokes = [...strokes, edit.stroke];
-      else if (edit.kind === "remove") strokes = strokes.filter((stroke) => stroke.id !== edit.stroke.id);
+      if (edit.kind === "add") {
+        const exists = strokes.some((stroke) => stroke.id === edit.stroke.id);
+        strokes = exists
+          ? strokes.map((stroke) => (stroke.id === edit.stroke.id ? edit.stroke : stroke))
+          : [...strokes, edit.stroke];
+      } else if (edit.kind === "remove") strokes = strokes.filter((stroke) => stroke.id !== edit.stroke.id);
       else if (edit.kind === "replace") strokes = strokes.map((stroke) => (stroke.id === edit.after.id ? edit.after : stroke));
       else if (edit.kind === "clear") {
         const ids = new Set(edit.strokes.map((stroke) => stroke.id));
         strokes = strokes.filter((stroke) => !ids.has(stroke.id));
+      } else if (edit.kind === "eraseBatch") {
+        const afterById = new Map(edit.after.map((stroke) => [stroke.id, stroke]));
+        strokes = strokes.map((stroke) => afterById.get(stroke.id) ?? stroke);
       } else if (edit.kind === "addBookmark") bookmarks = [...bookmarks, edit.bookmark];
       else if (edit.kind === "removeBookmark") bookmarks = bookmarks.filter((mark) => mark.id !== edit.bookmark.id);
       else if (edit.kind === "renameBookmark") {
@@ -363,12 +425,14 @@ export const useDesk = create<DeskState>((set, get) => ({
     requestRepaint();
   },
 
-  addBookmark: (bookmark) =>
+  addBookmark: (bookmark) => {
+    unmarkClipFinished(bookmark.clipId);
     set((state) => ({
       bookmarks: [...state.bookmarks, bookmark],
       undoStack: pushUndo(state.undoStack, { kind: "addBookmark", bookmark }),
       redoStack: [],
-    })),
+    }));
+  },
   renameBookmark: (id, label) => {
     const before = get().bookmarks.find((mark) => mark.id === id);
     const next = label.trim() || "Mark";
@@ -390,6 +454,7 @@ export const useDesk = create<DeskState>((set, get) => ({
   },
 
   addTake: (take, blob) => {
+    unmarkClipFinished(take.clipId);
     set((state) => ({ takes: [...state.takes, take] }));
     const row: StoredTake = {
       id: take.id,
@@ -416,6 +481,7 @@ export const useDesk = create<DeskState>((set, get) => ({
     if (take) URL.revokeObjectURL(take.audioUrl);
     set((state) => ({
       takes: state.takes.filter((item) => item.id !== id),
+      strokes: state.strokes.filter((stroke) => stroke.takeId !== id),
       playingTakeId: state.playingTakeId === id ? null : state.playingTakeId,
     }));
     void deleteStoredTake(id).catch(() => undefined);

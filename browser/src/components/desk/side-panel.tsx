@@ -4,7 +4,7 @@ import { seekPrimary } from "@/lib/desk/player";
 import { clock } from "@/lib/desk/runtime";
 import { useDesk } from "@/lib/desk/store";
 import { Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export function SidePanel({ onImport, onPractice, busy, status }: { onImport: () => void; onPractice: () => void; busy: boolean; status?: string | null }) {
   return (
@@ -117,12 +117,7 @@ function MarkList() {
             <button type="button" className="text-sm tabular-nums text-accent" onClick={() => seekPrimary(mark.t)}>
               {formatClock(mark.t)}
             </button>
-            <input
-              className="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none"
-              aria-label="Mark label"
-              defaultValue={mark.label}
-              onBlur={(event) => renameBookmark(mark.id, event.target.value)}
-            />
+            <BookmarkLabelInput value={mark.label} onCommit={(next) => renameBookmark(mark.id, next)} />
             <Button size="sm" variant="ghost" aria-label={`Remove ${mark.label}`} onClick={() => removeBookmark(mark.id)}>
               <Trash2 className="size-4" />
             </Button>
@@ -146,5 +141,26 @@ function MarkList() {
         </Button>
       )}
     </section>
+  );
+}
+
+function BookmarkLabelInput({ value, onCommit }: { value: string; onCommit: (next: string) => void }) {
+  const [text, setText] = useState(value);
+  useEffect(() => {
+    setText(value);
+  }, [value]);
+  return (
+    <input
+      className="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none"
+      aria-label="Mark label"
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={() => onCommit(text)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.currentTarget.blur();
+        }
+      }}
+    />
   );
 }
