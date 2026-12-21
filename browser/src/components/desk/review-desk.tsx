@@ -8,8 +8,8 @@ import { Button } from "@/components/ui/button";
 import { clearExportError, exportVoiceNote, useExportStatus } from "@/lib/desk/export-take";
 import { makePracticeClip } from "@/lib/desk/practice";
 import { probeVideo } from "@/lib/desk/probe";
-import { followSecondary, seekPrimary, setPlaybackRate, stepFrames, togglePlay, toggleRecording } from "@/lib/desk/player";
-import { cancelLoop, clock, draft, setFollow } from "@/lib/desk/runtime";
+import { followSecondary, setPlaybackRate, stepFrames, togglePlay, toggleRecording } from "@/lib/desk/player";
+import { cancelLoop, clock, draft, requestRepaint, setFollow } from "@/lib/desk/runtime";
 import { useDesk } from "@/lib/desk/store";
 import { RATES } from "@/lib/desk/types";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -85,6 +85,7 @@ export function ReviewDesk() {
         else undo();
       } else if (event.key === "Escape") {
         draft.current = null;
+        requestRepaint();
       }
     }
     window.addEventListener("keydown", onKey);

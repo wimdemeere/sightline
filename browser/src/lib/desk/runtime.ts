@@ -10,6 +10,7 @@ export const session = {
   t0: 0,
   marks: [] as TransportMark[],
   clipId: null as string | null,
+  takeId: null as string | null,
 };
 
 export const playback = {

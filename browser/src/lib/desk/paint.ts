@@ -9,6 +9,7 @@ const PEN: Record<PenId, string> = {
 };
 
 type Place = { x: number; y: number; w: number; h: number };
+type Viewport = { w: number; h: number };
 
 function px(point: { x: number; y: number }, place: Place) {
   return { x: place.x + point.x * place.w, y: place.y + point.y * place.h };
@@ -73,7 +74,8 @@ function drawAngle(
   points: { x: number; y: number }[],
   place: Place,
   color: string,
-  scale: number,
+  unit: number,
+  viewport: Viewport,
 ) {
   if (points.length < 2) return;
   const mapped = points.map((point) => px(point, place));
@@ -85,7 +87,7 @@ function drawAngle(
   let delta = Math.atan2(c.y - vertex.y, c.x - vertex.x) - start;
   while (delta > Math.PI) delta -= Math.PI * 2;
   while (delta < -Math.PI) delta += Math.PI * 2;
-  const arc = 22 * scale;
+  const arc = 22 * unit;
   const steps = Math.max(6, Math.ceil(Math.abs(delta) / 0.25));
   let previous = { x: vertex.x + Math.cos(start) * arc, y: vertex.y + Math.sin(start) * arc };
   for (let i = 1; i <= steps; i += 1) {
@@ -96,23 +98,36 @@ function drawAngle(
   }
   const degrees = angleDeg(points[0], points[1], points[2]);
   const label = `${degrees}°`;
-  ctx.font = `600 ${14 * scale}px Instrument Sans, sans-serif`;
-  const pad = 6;
+  const fontSize = Math.max(10, 14 * unit);
+  ctx.font = `600 ${fontSize}px Instrument Sans, sans-serif`;
+  const pad = 6 * unit;
+  const boxH = 22 * unit;
   const metrics = ctx.measureText(label);
-  const x = vertex.x + 14;
-  const y = vertex.y - 14;
+  const boxW = metrics.width + pad * 2;
+  const margin = 4 * unit;
+  const rawX = vertex.x + 14 * unit - pad;
+  const rawY = vertex.y - 14 * unit - 14 * unit;
+  const boxX = Math.min(Math.max(rawX, margin), Math.max(margin, viewport.w - boxW - margin));
+  const boxY = Math.min(Math.max(rawY, margin), Math.max(margin, viewport.h - boxH - margin));
   ctx.fillStyle = "rgba(20, 19, 17, 0.82)";
   ctx.beginPath();
-  ctx.roundRect(x - pad, y - 14, metrics.width + pad * 2, 22, 4);
+  ctx.roundRect(boxX, boxY, boxW, boxH, 4 * unit);
   ctx.fill();
   ctx.fillStyle = color;
-  ctx.fillText(label, x, y + 2);
+  ctx.fillText(label, boxX + pad, boxY + 16 * unit);
 }
 
-function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, points: { x: number; y: number }[], place: Place, scale: number) {
+function drawStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: Stroke,
+  points: { x: number; y: number }[],
+  place: Place,
+  viewport: Viewport,
+) {
   if (points.length === 0) return;
   const color = PEN[stroke.pen];
-  const weight = stroke.size * (place.w / 720);
+  const unit = place.w / 720;
+  const weight = stroke.size * unit;
   const radius = Math.max(weight / 2, 1);
   ctx.fillStyle = color;
   ctx.strokeStyle = color;
@@ -144,12 +159,13 @@ function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, points: { x: 
     return;
   }
   if (stroke.tool === "angle") {
-    drawAngle(ctx, points, place, color, scale);
+    drawAngle(ctx, points, place, color, unit, viewport);
     return;
   }
   if (stroke.tool === "text" && points[0]) {
     const at = px(points[0], place);
-    ctx.font = `600 ${Math.max(16, stroke.size * 6) * scale}px Instrument Sans, sans-serif`;
+    const fontSize = Math.max(12, Math.max(16, stroke.size * 6) * unit);
+    ctx.font = `600 ${fontSize}px Instrument Sans, sans-serif`;
     ctx.fillText(stroke.text ?? "", at.x, at.y);
     return;
   }
@@ -177,6 +193,7 @@ export function paintScene(
   const place = frameFocus(opts.focus, width, height);
   const scale = place.w / Math.max(1, width);
   const dpr = canvas.width / Math.max(1, width);
+  const viewport = { w: width, h: height };
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -190,7 +207,7 @@ export function paintScene(
   }
   for (const stroke of opts.strokes) {
     if (stroke.clipId !== opts.clipId) continue;
-    drawStroke(ctx, stroke, visiblePoints(stroke, opts.revealWall), place, scale);
+    drawStroke(ctx, stroke, visiblePoints(stroke, opts.revealWall), place, viewport);
   }
   const draft = opts.draft;
   if (!draft || draft.clipId !== opts.clipId) return;
@@ -212,6 +229,6 @@ export function paintScene(
     },
     preview,
     place,
-    scale,
+    viewport,
   );
 }

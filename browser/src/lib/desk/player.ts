@@ -56,7 +56,7 @@ export function toggleTakePaused() {
   bumpClock();
 }
 
-function logTransport(videoT?: number) {
+function logTransport(videoT?: number, force = false) {
   if (!session.recording || playback.driving) return;
   const video = media.primary;
   if (!video) return;
@@ -72,9 +72,16 @@ function logTransport(videoT?: number) {
   const last = session.marks.at(-1);
   const viewChanged =
     !last?.view || Math.abs(last.view.z - view.z) > 0.02 || Math.abs(last.view.x - view.x) > 0.004 || Math.abs(last.view.y - view.y) > 0.004;
-  const moved = !last || Math.abs(last.videoT - mark.videoT) >= 0.015 || last.playing !== mark.playing || last.rate !== mark.rate || viewChanged;
+  const moved =
+    force ||
+    !last ||
+    Math.abs(last.videoT - mark.videoT) >= 0.015 ||
+    last.playing !== mark.playing ||
+    last.rate !== mark.rate ||
+    viewChanged;
   if (!moved) return;
   if (
+    !force &&
     last &&
     !viewChanged &&
     wall - last.wall < 40 &&
@@ -92,6 +99,11 @@ export function noteTransport(slot: Slot) {
 }
 
 export function followSecondary() {
+  if (session.recording && !playback.driving && media.primary && !media.primary.paused) {
+    const last = session.marks.at(-1);
+    const wall = performance.now() - session.t0;
+    if (!last || wall - last.wall >= 300) logTransport(undefined, true);
+  }
   const { linked, sync } = useDesk.getState();
   const primary = media.primary;
   const secondary = media.secondary;
@@ -207,6 +219,7 @@ function finishRecording() {
   session.recording = false;
   session.marks = [];
   session.clipId = null;
+  session.takeId = null;
   useDesk.getState().setRecording(false);
   requestRepaint();
 }
@@ -246,6 +259,7 @@ export async function toggleRecording() {
   session.recording = true;
   session.t0 = performance.now();
   session.clipId = state.primaryId;
+  session.takeId = crypto.randomUUID();
   session.marks = [
     {
       wall: 0,
@@ -273,6 +287,7 @@ function stopRecording() {
   // Snapshot before the async onstop so a second toggle cannot race the clear.
   const marks = session.marks.slice();
   const clipId = session.clipId;
+  const takeId = session.takeId || crypto.randomUUID();
   const t0 = session.t0;
   return new Promise<void>((resolve) => {
     rec.onstop = () => {
@@ -282,7 +297,7 @@ function stopRecording() {
         if (blob.size > 0 && clipId) {
           current.addTake(
             {
-              id: crypto.randomUUID(),
+              id: takeId,
               clipId,
               audioUrl: URL.createObjectURL(blob),
               marks,

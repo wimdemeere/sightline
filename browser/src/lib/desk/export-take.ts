@@ -37,8 +37,9 @@ export function useExportStatus() {
 }
 
 function fileName(clipName: string) {
-  let clean = clipName
-    .replace(/[/\\?%*:|"<>\u0000-\u001f]/g, " ")
+  let clean = Array.from(clipName, (ch) => (ch.charCodeAt(0) < 32 ? " " : ch))
+    .join("")
+    .replace(/[/\\?%*:|"<>]/g, " ")
     .replace(/^\.+/, "")
     .replace(/\.+$/, "")
     .replace(/\s+/g, " ")
@@ -124,20 +125,18 @@ function seekSettled(video: HTMLVideoElement, time: number) {
   });
 }
 
-function presented(video: HTMLVideoElement) {
+function waitReady(video: HTMLVideoElement) {
+  if (video.readyState >= 2) return Promise.resolve();
   return new Promise<void>((resolve) => {
-    const timer = window.setTimeout(resolve, 180);
-    if (typeof video.requestVideoFrameCallback !== "function") {
-      requestAnimationFrame(() => {
-        window.clearTimeout(timer);
-        resolve();
-      });
-      return;
-    }
-    video.requestVideoFrameCallback(() => {
+    const done = () => {
       window.clearTimeout(timer);
+      video.removeEventListener("loadeddata", done);
+      video.removeEventListener("canplay", done);
       resolve();
-    });
+    };
+    const timer = window.setTimeout(done, 150);
+    video.addEventListener("loadeddata", done, { once: true });
+    video.addEventListener("canplay", done, { once: true });
   });
 }
 
@@ -146,25 +145,50 @@ async function landFrame(video: HTMLVideoElement, time: number) {
   const target = clampTime(video, time);
   if (video.seeking || video.readyState < 2 || Math.abs(video.currentTime - target) > 0.012) {
     await seekSettled(video, target);
-    await presented(video);
+    if (video.readyState < 2) await waitReady(video);
   }
 }
 
-async function decodeVoice(audio: HTMLAudioElement, ctx: AudioContext) {
-  const bytes = await (await fetch(audio.src)).arrayBuffer();
+async function decodeVoice(audioUrl: string, ctx: AudioContext) {
+  const bytes = await (await fetch(audioUrl)).arrayBuffer();
   try {
     return await ctx.decodeAudioData(bytes.slice(0));
   } catch {
-    return captureVoice(audio, ctx);
+    return captureVoice(audioUrl, ctx);
   }
 }
 
-function captureVoice(audio: HTMLAudioElement, ctx: AudioContext) {
+function captureVoice(audioUrl: string, ctx: AudioContext) {
   return new Promise<AudioBuffer>((resolve, reject) => {
+    const audio = new Audio(audioUrl);
     const source = ctx.createMediaElementSource(audio);
     const processor = ctx.createScriptProcessor(4096, 2, 2);
     const left: Float32Array[] = [];
     const right: Float32Array[] = [];
+    let settled = false;
+
+    const cleanup = () => {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      processor.onaudioprocess = null;
+      try {
+        processor.disconnect();
+      } catch {
+        /* ignore */
+      }
+      try {
+        source.disconnect();
+      } catch {
+        /* ignore */
+      }
+      try {
+        gain.disconnect();
+      } catch {
+        /* ignore */
+      }
+    };
+
     processor.onaudioprocess = (event) => {
       left.push(new Float32Array(event.inputBuffer.getChannelData(0)));
       const other = event.inputBuffer.numberOfChannels > 1 ? event.inputBuffer.getChannelData(1) : event.inputBuffer.getChannelData(0);
@@ -175,11 +199,11 @@ function captureVoice(audio: HTMLAudioElement, ctx: AudioContext) {
     source.connect(processor);
     processor.connect(gain);
     gain.connect(ctx.destination);
+
     const stop = () => {
-      processor.onaudioprocess = null;
-      processor.disconnect();
-      source.disconnect();
-      gain.disconnect();
+      if (settled) return;
+      settled = true;
+      cleanup();
       const length = left.reduce((sum, chunk) => sum + chunk.length, 0);
       const buffer = ctx.createBuffer(2, Math.max(1, length), ctx.sampleRate);
       const l = buffer.getChannelData(0);
@@ -192,9 +216,18 @@ function captureVoice(audio: HTMLAudioElement, ctx: AudioContext) {
       }
       resolve(buffer);
     };
+
+    const fail = (error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error instanceof Error ? error : new Error("The voice recording could not be decoded for export."));
+    };
+
     audio.onended = stop;
+    audio.onerror = () => fail();
     audio.currentTime = 0;
-    void ctx.resume().then(() => audio.play()).catch(reject);
+    void ctx.resume().then(() => audio.play()).catch(fail);
   });
 }
 
@@ -235,35 +268,19 @@ function encodePcm(encoder: AudioEncoder, buffer: AudioBuffer, durationUs: numbe
   }
 }
 
-function paintFrame(
-  canvas: HTMLCanvasElement,
-  take: Take,
+function buildPaintKey(
+  view: { z: number; x: number; y: number } | undefined,
+  visible: Stroke[],
   wall: number,
-  videoTime: number,
-  background: CanvasImageSource | null,
-  strokes: Stroke[],
 ) {
-  const clip = useDesk.getState().clips.find((item) => item.id === take.clipId);
-  const visible = strokes.filter((stroke) => strokeShown(stroke, videoTime, clip?.fps || 30, wall));
-  const view = transportAt(take.marks, wall).view;
-  paintScene(canvas, {
-    strokes: visible,
-    draft: null,
-    revealWall: wall,
-    clipId: take.clipId,
-    background,
-    focus: view && view.z > 1.001 ? view : undefined,
+  const v = view && view.z > 1.001 ? `${view.z.toFixed(3)}:${view.x.toFixed(4)}:${view.y.toFixed(4)}` : "1";
+  if (visible.length === 0) return v;
+  const parts = visible.map((stroke) => {
+    const end = stroke.wallEnd ?? stroke.wallStart;
+    const animating = stroke.wallStart != null && end != null && wall < end;
+    return animating ? `${stroke.id}@${Math.round(wall)}` : stroke.id;
   });
-}
-
-async function frameFromPixels(canvas: HTMLCanvasElement, timestamp: number, duration: number) {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("The picture could not be recorded.");
-  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const bitmap = await createImageBitmap(pixels);
-  const frame = new VideoFrame(bitmap, { timestamp, duration });
-  bitmap.close();
-  return frame;
+  return `${v}|${parts.join(",")}`;
 }
 
 function waitQueue(encoder: VideoEncoder) {
@@ -294,20 +311,15 @@ export function exportVoiceNote(takeId: string, onProgress?: (ratio: number) => 
   running = true;
   setStatus({ takeId, ratio: 0, error: null });
   stopTakePlayback();
-  const audio = new Audio(take.audioUrl);
   const audioCtx = new AudioContext();
-  void audioCtx.resume();
-  const unlock = audio.play().then(() => {
-    audio.pause();
-    audio.currentTime = 0;
-  });
+  void audioCtx.resume().catch(() => undefined);
 
   const report = (ratio: number) => {
     setStatus({ takeId, ratio, error: null });
     onProgress?.(ratio);
   };
 
-  return recordTake(take, clip.name, clip.url, audio, audioCtx, unlock, report).then(
+  return recordTake(take, clip.name, clip.url, clip.fps || 30, audioCtx, report).then(
     () => {
       markClipExported(clip.id);
       setStatus({ takeId: null, ratio: 0, error: null });
@@ -319,7 +331,6 @@ export function exportVoiceNote(takeId: string, onProgress?: (ratio: number) => 
     },
   ).finally(() => {
     running = false;
-    audio.pause();
     void audioCtx.close().catch(() => undefined);
   });
 }
@@ -328,26 +339,22 @@ async function recordTake(
   take: Take,
   clipName: string,
   clipUrl: string,
-  audio: HTMLAudioElement,
+  clipFps: number,
   audioCtx: AudioContext,
-  unlock: Promise<void>,
   onProgress?: (ratio: number) => void,
 ) {
-  await unlock.catch(() => {
-    throw new Error("The browser blocked playback, so the export could not start.");
-  });
-  const voice = await aacRate(await decodeVoice(audio, audioCtx));
+  const voice = await aacRate(await decodeVoice(take.audioUrl, audioCtx));
   const video = document.createElement("video");
   video.muted = true;
   video.playsInline = true;
   video.preload = "auto";
   video.src = clipUrl;
   video.style.position = "fixed";
-  video.style.left = "0";
+  video.style.left = "-9999px";
   video.style.top = "0";
-  video.style.width = "2px";
-  video.style.height = "2px";
-  video.style.opacity = "0";
+  video.style.width = "320px";
+  video.style.height = "180px";
+  video.style.opacity = "0.001";
   video.style.pointerEvents = "none";
   document.body.append(video);
 
@@ -356,8 +363,11 @@ async function recordTake(
   let scene: HTMLCanvasElement | null = null;
   try {
     if (video.readyState < 2) await waitFor(video, "loadeddata");
-    const width = even(video.videoWidth || 1280);
-    const height = even(video.videoHeight || 720);
+    const rawW = video.videoWidth || 1280;
+    const rawH = video.videoHeight || 720;
+    const downscale = Math.min(1, 1920 / rawW, 1080 / rawH);
+    const width = even(rawW * downscale);
+    const height = even(rawH * downscale);
     video.pause();
     const plate = document.createElement("canvas");
     plate.width = width;
@@ -366,8 +376,8 @@ async function recordTake(
     scene = document.createElement("canvas");
     scene.width = width;
     scene.height = height;
-    scene.getContext("2d", { willReadFrequently: true });
-    if (!plateCtx) throw new Error("The picture could not be recorded.");
+    const sceneCtx = scene.getContext("2d", { alpha: false });
+    if (!plateCtx || !sceneCtx) throw new Error("The picture could not be recorded.");
 
     const fps = 30;
     const durationUs = Math.max(frameUs(fps), Math.round(take.durationMs * 1000));
@@ -395,9 +405,9 @@ async function recordTake(
       codec: "avc1.640033",
       width,
       height,
-      bitrate: Math.round(Math.min(20_000_000, Math.max(4_000_000, width * height * 5))),
+      bitrate: Math.round(Math.min(10_000_000, Math.max(2_500_000, width * height * 3))),
       framerate: fps,
-      latencyMode: "quality",
+      latencyMode: "realtime",
       avc: { format: "avc" },
     };
     if (!(await VideoEncoder.isConfigSupported(videoConfig)).supported) {
@@ -424,17 +434,34 @@ async function recordTake(
 
     const drawn = useDesk.getState().strokes.filter((stroke) => stroke.clipId === take.clipId);
     let shown = Number.NaN;
+    let lastPaintKey = "";
     for (let index = 0; index < frameCount; index += 1) {
       if (encoderError) throw encoderError;
       const wall = (index / fps) * 1000;
       const transport = transportAt(take.marks, wall);
+      let plateDirty = false;
       if (!Number.isFinite(shown) || Math.abs(shown - transport.videoT) > 0.012) {
         await landFrame(video, transport.videoT);
-        if (!video.seeking && video.readyState >= 2) plateCtx.drawImage(video, 0, 0, width, height);
+        if (!video.seeking && video.readyState >= 2) {
+          plateCtx.drawImage(video, 0, 0, width, height);
+          plateDirty = true;
+        }
         shown = transport.videoT;
       }
-      paintFrame(scene, take, wall, transport.videoT, plate, drawn);
-      const frame = await frameFromPixels(scene, index * frameDuration, frameDuration);
+      const visible = drawn.filter((stroke) => strokeShown(stroke, transport.videoT, clipFps, wall, take.id));
+      const paintKey = buildPaintKey(transport.view, visible, wall);
+      if (plateDirty || paintKey !== lastPaintKey) {
+        paintScene(scene, {
+          strokes: visible,
+          draft: null,
+          revealWall: wall,
+          clipId: take.clipId,
+          background: plate,
+          focus: transport.view && transport.view.z > 1.001 ? transport.view : undefined,
+        });
+        lastPaintKey = paintKey;
+      }
+      const frame = new VideoFrame(scene, { timestamp: index * frameDuration, duration: frameDuration });
       videoEncoder.encode(frame, { keyFrame: index % (fps * 2) === 0 });
       frame.close();
       await waitQueue(videoEncoder);

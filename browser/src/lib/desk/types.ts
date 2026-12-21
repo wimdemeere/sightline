@@ -21,6 +21,8 @@ export type Stroke = {
   wallStart: number | null;
   wallEnd: number | null;
   pointWalls: number[] | null;
+  takeId?: string | null;
+  wallErased?: number | null;
 };
 
 export type Bookmark = {
@@ -66,6 +68,7 @@ export type Edit =
   | { kind: "remove"; stroke: Stroke }
   | { kind: "replace"; before: Stroke; after: Stroke }
   | { kind: "clear"; strokes: Stroke[] }
+  | { kind: "eraseBatch"; before: Stroke[]; after: Stroke[] }
   | { kind: "addBookmark"; bookmark: Bookmark }
   | { kind: "removeBookmark"; bookmark: Bookmark }
   | { kind: "renameBookmark"; id: string; before: string; after: string };

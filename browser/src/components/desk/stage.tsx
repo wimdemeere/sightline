@@ -13,6 +13,13 @@ function useClip(id: string | null) {
   return useDesk((state) => state.clips.find((clip) => clip.id === id) ?? null);
 }
 
+function currentTakeId(state: ReturnType<typeof useDesk.getState>, clipId: string) {
+  if (state.playingTakeId) return state.playingTakeId;
+  if (session.recording) return session.takeId;
+  const latest = state.takes.filter((take) => take.clipId === clipId).at(-1);
+  return latest?.id ?? null;
+}
+
 export function Stage({
   busy,
   onImport,
@@ -143,7 +150,7 @@ function Film({ clip }: { clip: Clip }) {
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || typeof video.requestVideoFrameCallback !== "function") return;
     media.primary = video;
     video.playbackRate = useDesk.getState().rate;
     return () => {
@@ -226,7 +233,8 @@ function Film({ clip }: { clip: Clip }) {
       const state = useDesk.getState();
       const time = video.currentTime || 0;
       const reveal = activeRevealWall();
-      const strokes = state.strokes.filter((stroke) => stroke.clipId === clip.id && strokeShown(stroke, time, clip.fps, reveal));
+      const activeTakeId = currentTakeId(state, clip.id);
+      const strokes = state.strokes.filter((stroke) => stroke.clipId === clip.id && strokeShown(stroke, time, clip.fps, reveal, activeTakeId));
       paintScene(canvas, {
         strokes,
         draft: draft.current,
@@ -241,8 +249,10 @@ function Film({ clip }: { clip: Clip }) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const pen = useDesk.getState().pen;
       const colors = { amber: "#ffe14a", chalk: "#f4f0e6", red: "#ff3b30", blue: "#3da5ff" };
+      const unit = Math.max(1, canvas.clientWidth) / 720;
+      const fontSize = Math.max(12, Math.max(16, useDesk.getState().penSize * 6) * unit);
       ctx.fillStyle = colors[pen];
-      ctx.font = `600 ${Math.max(16, useDesk.getState().penSize * 6)}px Instrument Sans, sans-serif`;
+      ctx.font = `600 ${fontSize}px Instrument Sans, sans-serif`;
       ctx.fillText(live.value, live.point.x * canvas.clientWidth, live.point.y * canvas.clientHeight);
     };
     const paintWithHandles = () => {
@@ -250,7 +260,7 @@ function Film({ clip }: { clip: Clip }) {
       if (useDesk.getState().tool !== "rect" || !selectedRef.current) return;
       const selected = useDesk.getState().strokes.find((stroke) => stroke.id === selectedRef.current && stroke.clipId === clip.id);
       const time = video.currentTime || 0;
-      if (!selected || !strokeShown(selected, time, clip.fps, activeRevealWall())) return;
+      if (!selected || !strokeShown(selected, time, clip.fps, activeRevealWall(), currentTakeId(useDesk.getState(), clip.id))) return;
       const bounds = rectBounds(selected.points);
       const ctx = canvas.getContext("2d");
       if (!bounds || !ctx) return;
@@ -336,6 +346,8 @@ function Film({ clip }: { clip: Clip }) {
       wallStart,
       wallEnd: wallStart == null ? null : wallEnd,
       pointWalls: current.pointWalls.length ? current.pointWalls : null,
+      takeId: session.recording ? session.takeId : null,
+      wallErased: null,
     });
     if (current.tool === "rect") setSelectedId(id);
   }
@@ -346,7 +358,7 @@ function Film({ clip }: { clip: Clip }) {
     const reveal = activeRevealWall();
     const hit = [...state.strokes]
       .reverse()
-      .find((stroke) => stroke.clipId === clip.id && strokeShown(stroke, time, clip.fps, reveal) && strokeHits(stroke, point, 0.03));
+      .find((stroke) => stroke.clipId === clip.id && strokeShown(stroke, time, clip.fps, reveal, currentTakeId(state, clip.id)) && strokeHits(stroke, point, 0.03));
     if (hit) {
       state.removeStroke(hit.id);
       if (hit.id === selectedRef.current) setSelectedId(null);
@@ -370,7 +382,7 @@ function Film({ clip }: { clip: Clip }) {
       const time = videoRef.current?.currentTime || 0;
       const reveal = activeRevealWall();
       const visible = state.strokes.filter(
-        (stroke) => stroke.clipId === clip.id && stroke.tool === "rect" && strokeShown(stroke, time, clip.fps, reveal),
+        (stroke) => stroke.clipId === clip.id && stroke.tool === "rect" && strokeShown(stroke, time, clip.fps, reveal, currentTakeId(state, clip.id)),
       );
       const selected = visible.find((stroke) => stroke.id === selectedRef.current);
       const selectedMode = selected ? rectHandleAt(selected.points, point, hx, hy) : null;
@@ -455,6 +467,8 @@ function Film({ clip }: { clip: Clip }) {
       wallStart,
       wallEnd: wallStart == null ? null : wallEnd,
       pointWalls: current.pointWalls.length ? current.pointWalls : null,
+      takeId: session.recording ? session.takeId : null,
+      wallErased: null,
     });
     draft.current = null;
   }
@@ -517,6 +531,8 @@ function Film({ clip }: { clip: Clip }) {
       wallStart: wall,
       wallEnd: wall,
       pointWalls: null,
+      takeId: session.recording ? session.takeId : null,
+      wallErased: null,
     });
   }
 
