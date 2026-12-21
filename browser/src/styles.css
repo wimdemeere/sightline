@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #141311;
+  --color-surface: #1e1c19;
+  --color-surface-2: #2a2723;
+  --color-fg: #f4f0e6;
+  --color-muted: #a39c90;
+  --color-line: #3c3832;
+  --color-accent: #e0a34a;
+  --color-ink: #1a1612;
+  --color-record: #9f2c2c;
+  --color-pen-amber: #ffe14a;
+  --color-pen-chalk: #f4f0e6;
+  --color-pen-red: #ff3b30;
+  --color-pen-blue: #3da5ff;
+  --font-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --radius-md: 0.5rem;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+}
+
+@utility scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rec-dot {
+    animation: rec-blink 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes rec-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
